@@ -301,6 +301,7 @@ def audit(path, as_of=None, risk_pct=DEFAULT_RISK_PCT,
     rated_rows = 0
     tables = {}
     urgent_first_replies = []
+    breached_list = []
     ticket_rows = {}
 
     for row in rows:
@@ -403,6 +404,15 @@ def audit(path, as_of=None, risk_pct=DEFAULT_RISK_PCT,
                 overrun = actual - target
                 breached_minutes += overrun
                 pct = overrun / target * 100 if target > 0 else Decimal("0")
+                breached_list.append({
+                    "ticket_id": ticket,
+                    "metric": metric,
+                    "priority": priority,
+                    "target_minutes": format_number(target),
+                    "actual_minutes": format_number(actual),
+                    "overrun_minutes": format_number(overrun),
+                    "overrun_pct": format_pct(pct),
+                })
                 findings.append(Finding(
                     ticket, "sla-breach", "error",
                     "%s breached its %s-minute target by %s minutes "
@@ -557,6 +567,7 @@ def audit(path, as_of=None, risk_pct=DEFAULT_RISK_PCT,
             for ticket, actual, target, overrun, pct
             in urgent_first_replies[:5]],
         "findings": [f.as_dict() for f in findings],
+        "breached_rows": breached_list,
     }
 
 
@@ -627,6 +638,8 @@ def build_parser():
                         help="with --check, also exit 1 on warnings")
     parser.add_argument("--out", metavar="FILE",
                         help="write the report to a file")
+    parser.add_argument("--breached-out", metavar="FILE",
+                        help="write breached metric rows to a CSV file")
     parser.add_argument("--as-of", metavar="DATE",
                         help="date to compare stale tickets against, "
                              "for example 2026-12-05 (default: now)")
@@ -663,6 +676,19 @@ def main(argv=None):
         output = json.dumps(report, indent=2) + "\n"
     else:
         output = render_text(report)
+    if args.breached_out:
+        breached_fields = [
+            "ticket_id", "metric", "priority",
+            "target_minutes", "actual_minutes",
+            "overrun_minutes", "overrun_pct",
+        ]
+        with open(args.breached_out, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=breached_fields)
+            writer.writeheader()
+            writer.writerows(report["breached_rows"])
+        if not args.json:
+            output += "Wrote %d breached row(s) to %s\n" % (
+                len(report["breached_rows"]), args.breached_out)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as handle:
             handle.write(output)

@@ -618,6 +618,38 @@ class TestOutput(AuditCase):
         code, _ = self.run_main(["/tmp/does-not-exist-sla.csv"])
         self.assertEqual(code, 2)
 
+    def test_breached_out_writes_csv_and_keeps_check_exit_1(self):
+        import csv
+        sample_csv = os.path.join(
+            os.path.dirname(__file__), "..", "samples", "sample_sla.csv"
+        )
+        if not os.path.exists(sample_csv):
+            self.skipTest("sample_sla.csv not found")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".csv", delete=False) as handle:
+            out_path = handle.name
+        try:
+            code, output = self.run_main(
+                [sample_csv, "--check", "--breached-out", out_path]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn(out_path, output)
+            with open(out_path, encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 10)
+            match = [
+                r for r in rows
+                if r["ticket_id"] == "T-1008" and r["metric"] == "first_reply"
+            ]
+            self.assertEqual(len(match), 1)
+            self.assertEqual(match[0]["target_minutes"], "30")
+            self.assertEqual(match[0]["actual_minutes"], "90")
+            self.assertEqual(match[0]["overrun_minutes"], "60")
+            self.assertEqual(match[0]["overrun_pct"], "200.0")
+        finally:
+            if os.path.exists(out_path):
+                os.unlink(out_path)
+
 
 class TestSamples(unittest.TestCase):
     """End-to-end checks on the shipped example files."""
