@@ -241,7 +241,7 @@ class Row:
         return index
 
 
-def read_rows(path):
+def read_rows(path, group=None):
     """Read the CSV file, returning (header_map, rows, findings).
 
     header_map maps canonical column names to positions in
@@ -265,8 +265,14 @@ def read_rows(path):
                 if alias in lowered:
                     header_map[canonical] = lowered.index(alias)
                     break
+        group_index = header_map.get("group")
+        if group is not None and group_index is None:
+            raise ValueError("--group requires a group column")
         for number, raw in enumerate(reader, start=2):
             if not raw or all(not cell.strip() for cell in raw):
+                continue
+            if group is not None and (group_index >= len(raw)
+                                      or raw[group_index].strip() != group):
                 continue
             if len(raw) != len(header):
                 findings.append(Finding(
@@ -282,11 +288,11 @@ def read_rows(path):
 
 
 def audit(path, as_of=None, risk_pct=DEFAULT_RISK_PCT,
-          stale_days=DEFAULT_STALE_DAYS):
+          stale_days=DEFAULT_STALE_DAYS, group=None):
     """Audit a Zendesk SLA export CSV, returning a report dict."""
     if as_of is None:
         as_of = datetime.now(timezone.utc)
-    header_map, rows, findings = read_rows(path)
+    header_map, rows, findings = read_rows(path, group)
     if "ticket_id" not in header_map or "metric" not in header_map:
         raise ValueError(
             "the CSV header must include ticket_id and metric columns")
@@ -630,6 +636,8 @@ def build_parser():
     parser.add_argument("--as-of", metavar="DATE",
                         help="date to compare stale tickets against, "
                              "for example 2026-12-05 (default: now)")
+    parser.add_argument("--group", metavar="NAME",
+                        help="audit only rows for this group")
     parser.add_argument("--risk-pct", type=float, default=DEFAULT_RISK_PCT,
                         help="an unsolved ticket within this percent of "
                              "its target is at risk (default: 25)")
@@ -652,7 +660,8 @@ def main(argv=None):
             parser.error("--as-of '%s' is not a readable date" % args.as_of)
     try:
         report = audit(args.csv_file, as_of=as_of,
-                       risk_pct=args.risk_pct, stale_days=args.stale_days)
+                       risk_pct=args.risk_pct, stale_days=args.stale_days,
+                       group=args.group)
     except FileNotFoundError:
         print("error: file not found: %s" % args.csv_file, file=sys.stderr)
         return 2
