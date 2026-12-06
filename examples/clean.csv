@@ -1,0 +1,5 @@
+ticket_id,sla_policy,metric,priority,target_minutes,actual_minutes,breach,created_at,first_reply_at,solved_at,status,group,assignee
+C-2001,Standard Support,first_reply,High,60,40,no,2026-12-01T09:00:00,2026-12-01T09:40:00,2026-12-01T11:00:00,solved,Technical,Ana Ruiz
+C-2002,Premium Support,total_resolution,Normal,480,300,no,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T14:00:00,solved,Billing,Ben Ortiz
+C-2003,Enterprise SLA,next_reply,Urgent,30,20,no,2026-12-02T09:00:00,2026-12-02T09:20:00,2026-12-02T10:00:00,solved,General,Cara Lee
+C-2004,Standard Support,periodic_update,Low,240,200,no,2026-12-02T09:00:00,2026-12-02T09:30:00,2026-12-02T12:00:00,solved,Technical,Dana Cole

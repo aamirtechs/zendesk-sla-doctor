@@ -1,0 +1,3 @@
+ticket_id,sla_policy,metric,priority,target_minutes,actual_minutes,breach,created_at,first_reply_at,solved_at,status,group,assignee
+W-3001,Standard Support,first_reply,High,60,50,no,2026-12-04T09:00:00,2026-12-04T09:50:00,,open,Technical,Ana Ruiz
+W-3002,Premium Support,total_resolution,Normal,480,400,no,2026-12-04T09:00:00,2026-12-04T09:30:00,,open,Billing,Ben Ortiz

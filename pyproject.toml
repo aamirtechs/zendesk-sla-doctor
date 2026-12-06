@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zendesk-sla-doctor"
+version = "1.0.0"
+description = "Audit a Zendesk SLA export CSV for breaches, near misses, and tickets with no SLA coverage"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+zendesk-sla-doctor = "zendesk_sla_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["zendesk_sla_doctor"]

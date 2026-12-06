@@ -1,0 +1,29 @@
+ticket_id,sla_policy,metric,priority,target_minutes,actual_minutes,breach,created_at,first_reply_at,solved_at,status,group,assignee
+T-1001,Standard Support,first_reply,Urgent,30,75,yes,2026-11-28T09:00:00,2026-11-28T10:15:00,2026-11-28T12:00:00,solved,Technical,Ana Ruiz
+T-1001,Standard Support,total_resolution,Urgent,480,600,yes,2026-11-28T09:00:00,2026-11-28T10:15:00,2026-11-28T12:00:00,solved,Technical,Ana Ruiz
+T-1002,Premium Support,first_reply,High,60,55,no,2026-11-30T08:00:00,2026-11-30T08:55:00,2026-11-30T10:00:00,solved,Billing,Ben Ortiz
+T-1003,Standard Support,next_reply,Normal,240,300,yes,2026-11-29T10:00:00,2026-11-29T10:30:00,,open,General,Cara Lee
+T-1003,Standard Support,periodic_update,Normal,480,500,yes,2026-11-29T10:00:00,2026-11-29T10:30:00,,open,General,Cara Lee
+T-1004,Enterprise SLA,first_reply,Urgent,15,14,no,2026-12-03T09:00:00,2026-12-03T09:14:00,,open,Technical,Ana Ruiz
+T-1005,Standard Support,total_resolution,Low,1440,1400,no,2026-11-20T08:00:00,2026-11-20T09:00:00,,open,Billing,Ben Ortiz
+T-1006,Premium Support,first_reply,,60,45,no,2026-12-01T09:00:00,2026-12-01T09:45:00,2026-12-01T11:00:00,solved,Technical,Dana Cole
+T-1007,,next_reply,Normal,120,90,no,2026-12-02T09:00:00,2026-12-02T09:30:00,2026-12-02T12:00:00,solved,General,Cara Lee
+T-1008,Standard Support,first_reply,Urgent,30,90,yes,2026-11-25T09:00:00,2026-11-25T10:30:00,2026-11-25T13:00:00,solved,Technical,Ana Ruiz
+T-1009,Standard Support,next_reply,High,120,121,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz
+T-1010,Standard Support,next_reply,High,120,130,no,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz
+T-1011,Standard Support,first_reply,Normal,60,-5,no,2026-12-01T09:00:00,2026-12-01T09:00:00,2026-12-01T10:00:00,solved,General,Cara Lee
+T-1012,Standard Support,escalation_time,Normal,60,70,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T11:00:00,solved,General,Cara Lee
+T-1013,Standard Support,total_resolution,High,,500,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Technical,Dana Cole
+T-1014,Standard Support,first_reply,Normal,60,45,no,not-a-date,2026-12-01T09:45:00,2026-12-01T11:00:00,solved,General,Cara Lee
+T-1015,Standard Support,next_reply,Normal,120,130,yes,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,Billing,Ben Ortiz
+T-1015,Standard Support,next_reply,Normal,120,150,yes,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,Billing,Ben Ortiz
+T-1016,Standard Support,first_reply,Urgent,30,31,yes,2026-12-02T09:00:00,2026-12-02T09:31:00,2026-12-02T11:00:00,solved,Technical,Ana Ruiz
+T-1017,Premium Support,requester_wait,Normal,480,300,no,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,General,Cara Lee
+T-1018,Standard Support,ownership,High,60,60,no,2026-12-03T09:00:00,2026-12-03T09:30:00,2026-12-03T11:00:00,solved,Technical,Dana Cole
+T-1019,Enterprise SLA,agent_work,High,240,180,no,2026-11-28T00:00:00,2026-11-28T01:00:00,,open,Technical,Ana Ruiz
+T-1020,Standard Support,first_reply
+T-1020,Standard Support,first_reply,Normal,60,abc,no,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T11:00:00,solved,General,Cara Lee
+T-1021,Standard Support,periodic_update,Normal,60,45,no,2026-12-04T09:00:00,2026-12-04T09:30:00,2026-12-04T11:00:00,solved,General,Cara Lee
+T-1022,Premium Support,first_reply,Normal,60,30,no,2026-12-04T09:00:00,2026-12-04T09:30:00,2026-12-04T11:00:00,solved,Billing,Ben Ortiz
+T-1023,Standard Support,first_reply,Normal,60,50,yes,2026-12-01T09:00:00,2026-12-01T09:50:00,2026-12-01T11:00:00,solved,General,Cara Lee
+T-1024,Standard Support,next_reply,Normal,120,,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz
