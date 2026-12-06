@@ -627,6 +627,21 @@ class TestSamples(unittest.TestCase):
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "examples")
 
+    def test_group_filter(self):
+        path = os.path.join(self.base, "sample.csv")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(sla.main([path, "--as-of", "2026-12-05", "--json",
+                                       "--group", "Billing"]), 0)
+        report = json.loads(output.getvalue())
+        expected = {"tickets": 7, "rows": 8, "findings": 9, "errors": 7,
+                    "warnings": 2, "breached_rows": 4, "rated_rows": 7,
+                    "total_breached_minutes": 51}
+        for key, value in expected.items():
+            self.assertEqual(report["summary"][key], value, key)
+        self.assertEqual([g["name"] for g in report["breach_rate_by_group"]],
+                         ["Billing"])
+
     def test_sample_counts(self):
         report = sla.audit(os.path.join(self.base, "sample.csv"),
                            as_of=AS_OF)

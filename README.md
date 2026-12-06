@@ -153,6 +153,9 @@ rates down.
 
 ## Usage
 
+Use `--group Billing` to limit all checks and breach-rate tables to rows
+whose group name matches Billing. Quote names that contain spaces.
+
 ```bash
 python3 zendesk_sla_doctor.py examples/sample.csv --as-of 2026-12-05
 ```
