@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zendesk SLA Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Zendesk SLA Doctor</h1><p>Audit a Zendesk SLA export CSV for breached metrics, near misses, and tickets no SLA policy ever covered.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the Zendesk SLA export CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a Zendesk SLA export CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-risk">Risk % <span class="hint">(--risk-pct)</span></label><input type="number" id="opt-risk" step="any" value="25"></div>
+<div><label for="opt-stale">Stale days <span class="hint">(--stale-days)</span></label><input type="number" id="opt-stale" step="any" value="7"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means now)</span></label><input type="text" id="opt-asof" placeholder="2026-12-05"></div>
+<div><label for="opt-format">Output <span class="hint">(--json)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option></select></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/zendesk-sla-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of zendesk_sla_doctor.py. No DOM access in this block.
+// Numbers that the Python CLI keeps as decimal.Decimal are handled with a
+// small BigInt decimal type (context precision 28, ROUND_HALF_EVEN), so
+// arithmetic, comparisons and formatting match the CLI byte for byte.
+function Dec(sign, coeff, exp) { return { sign: sign, coeff: coeff, exp: exp }; }
+var DEC_ZERO = Dec(1, 0n, 0);
+var DEC_100 = Dec(1, 100n, 0);
+var DEC_86400 = Dec(1, 86400n, 0);
+function decDigits(coeff) { return coeff.toString().length; }
+function decRoundSig(d, prec) {
+  if (d.coeff === 0n) return d;
+  var digs = decDigits(d.coeff);
+  if (digs <= prec) return d;
+  var drop = digs - prec;
+  var div = 10n ** BigInt(drop);
+  var q = d.coeff / div, r = d.coeff % div;
+  var half = div / 2n;
+  if (r > half || (r === half && (q % 2n) === 1n)) q += 1n;
+  var e = d.exp + drop;
+  if (decDigits(q) > prec) { q = q / 10n; e += 1; }
+  return Dec(d.sign, q, e);
+}
+function decParse(text) {
+  var m = /^([+-]?)(?:(\d(?:_?\d)*)(?:\.(\d(?:_?\d)*)?)?|\.(\d(?:_?\d)*))(?:[eE]([+-]?\d(?:_?\d)*))?$/.exec(text);
+  if (!m) return null;
+  var sign = m[1] === "-" ? -1 : 1;
+  var intPart = m[2] ? m[2].replace(/_/g, "") : "";
+  var fracPart = m[3] ? m[3].replace(/_/g, "") : (m[4] ? m[4].replace(/_/g, "") : "");
+  var expPart = m[5] ? parseInt(m[5].replace(/_/g, ""), 10) : 0;
+  var coeff = BigInt((intPart + fracPart) || "0");
+  return Dec(sign, coeff, expPart - fracPart.length);
+}
+function decNormalize(d) {
+  if (d.coeff === 0n) return d;
+  var coeff = d.coeff, exp = d.exp;
+  while (coeff % 10n === 0n) { coeff = coeff / 10n; exp += 1; }
+  return Dec(d.sign, coeff, exp);
+}
+function decCmpMag(a, b) {
+  var aa = a.exp + decDigits(a.coeff), ab = b.exp + decDigits(b.coeff);
+  if (aa !== ab) return aa < ab ? -1 : 1;
+  var e = Math.min(a.exp, b.exp);
+  var ca = a.coeff * (10n ** BigInt(a.exp - e));
+  var cb = b.coeff * (10n ** BigInt(b.exp - e));
+  return ca < cb ? -1 : (ca > cb ? 1 : 0);
+}
+function decCmp(a, b) {
+  var az = a.coeff === 0n, bz = b.coeff === 0n;
+  if (az && bz) return 0;
+  if (az) return b.sign > 0 ? -1 : 1;
+  if (bz) return a.sign > 0 ? 1 : -1;
+  if (a.sign !== b.sign) return a.sign < b.sign ? -1 : 1;
+  var mag = decCmpMag(a, b);
+  return a.sign > 0 ? mag : -mag;
+}
+function decAdd(a, b) {
+  var e = Math.min(a.exp, b.exp);
+  var va = BigInt(a.sign) * a.coeff * (10n ** BigInt(a.exp - e));
+  var vb = BigInt(b.sign) * b.coeff * (10n ** BigInt(b.exp - e));
+  var sum = va + vb;
+  var sign = sum < 0n ? -1 : 1;
+  return decRoundSig(Dec(sign, sum < 0n ? -sum : sum, e), 28);
+}
+function decNeg(d) { return Dec(-d.sign, d.coeff, d.exp); }
+function decSub(a, b) { return decAdd(a, decNeg(b)); }
+function decMul(a, b) {
+  return decRoundSig(Dec(a.sign * b.sign, a.coeff * b.coeff, a.exp + b.exp), 28);
+}
+function decDiv(a, b) {
+  if (a.coeff === 0n) return Dec(a.sign * b.sign, 0n, 0);
+  var sign = a.sign * b.sign;
+  var n = a.coeff, d = b.coeff;
+  var expDiff = a.exp - b.exp;
+  var digits = [];
+  var q = n / d, r = n % d;
+  var E, i;
+  if (q > 0n) {
+    var qs = q.toString();
+    for (i = 0; i < qs.length; i++) digits.push(qs.charCodeAt(i) - 48);
+    E = qs.length - 1 + expDiff;
+  } else {
+    E = expDiff - 1;
+    while (r !== 0n) {
+      r *= 10n;
+      var dig = r / d; r = r % d;
+      if (dig === 0n) { E -= 1; continue; }
+      digits.push(Number(dig));
+      break;
+    }
+  }
+  while (digits.length < 29 && r !== 0n) {
+    r *= 10n;
+    var dig2 = r / d; r = r % d;
+    digits.push(Number(dig2));
+  }
+  var sticky = r !== 0n;
+  if (digits.length > 28) {
+    var dropped = digits[28];
+    var rest = sticky, j;
+    for (j = 29; j < digits.length; j++) if (digits[j] !== 0) rest = true;
+    var kept = digits.slice(0, 28);
+    var up = dropped > 5 || (dropped === 5 && (rest || kept[27] % 2 === 1));
+    if (up) {
+      var k = 27;
+      while (k >= 0 && kept[k] === 9) { kept[k] = 0; k--; }
+      if (k < 0) { kept = [1].concat(kept.slice(0, 27)); E += 1; }
+      else kept[k] += 1;
+    }
+    digits = kept;
+  }
+  var coeff = BigInt(digits.join(""));
+  return Dec(sign, coeff, E - (digits.length - 1));
+}
+function decQuantize2(d) {
+  // quantize(Decimal("0.01")) with the default context rounding.
+  if (d.exp >= -2) return Dec(d.sign, d.coeff * (10n ** BigInt(d.exp + 2)), -2);
+  var drop = -2 - d.exp;
+  var div = 10n ** BigInt(drop);
+  var q = d.coeff / div, r = d.coeff % div;
+  var half = div / 2n;
+  if (r > half || (r === half && (q % 2n) === 1n)) q += 1n;
+  return Dec(d.sign, q, -2);
+}
+function decToFloat(d) {
+  if (d.coeff === 0n) return d.sign < 0 ? -0 : 0;
+  return d.sign * Number(d.coeff.toString() + "e" + d.exp);
+}
+function decFromFloat(x) { return decParse(pyFloatStr(x)); }
+function decFromInt(n) { return Dec(n < 0 ? -1 : 1, BigInt(Math.abs(n)), 0); }
+function formatNumber(d) {
+  // Mirrors format_number: integral values print as ints, others as
+  // str(value.normalize()).
+  var n = decNormalize(d);
+  if (n.coeff === 0n) return "0";
+  var out;
+  if (n.exp >= 0) {
+    return (n.sign < 0 ? "-" : "") + (n.coeff * (10n ** BigInt(n.exp))).toString();
+  }
+  var s = n.coeff.toString();
+  var adj = n.exp + s.length - 1;
+  if (adj >= -6) {
+    var pos = s.length + n.exp;
+    if (pos > 0) out = s.slice(0, pos) + "." + s.slice(pos);
+    else out = "0." + "0".repeat(-pos) + s;
+  } else {
+    out = s[0] + (s.length > 1 ? "." + s.slice(1) : "") + "E" + (adj < 0 ? String(adj) : "+" + adj);
+  }
+  return (n.sign < 0 ? "-" : "") + out;
+}
+function pyFloatStr(x) {
+  // Mirrors Python repr(float): shortest round-trip digits, fixed notation
+  // unless the adjusted exponent is >= 16 or <= -5.
+  if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
+  var neg = x < 0;
+  var s = Math.abs(x).toString();
+  var digits, adj, eIdx = s.indexOf("e");
+  if (eIdx >= 0) {
+    var mant = s.slice(0, eIdx), expv = parseInt(s.slice(eIdx + 1), 10);
+    var dot = mant.indexOf(".");
+    var intLen = dot >= 0 ? dot : mant.length;
+    digits = mant.replace(".", "");
+    adj = expv + intLen - 1;
+  } else {
+    var dotIdx = s.indexOf(".");
+    var intPart = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+    var fracPart = dotIdx >= 0 ? s.slice(dotIdx + 1) : "";
+    if (intPart !== "0") { digits = intPart + fracPart; adj = intPart.length - 1; }
+    else {
+      var k = 0;
+      while (k < fracPart.length && fracPart[k] === "0") k++;
+      digits = fracPart.slice(k); adj = -k - 1;
+    }
+  }
+  digits = digits.replace(/0+$/, "");
+  if (digits === "") { digits = "0"; adj = 0; }
+  var out;
+  if (adj >= 16 || adj <= -5) {
+    out = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "");
+    var es = Math.abs(adj).toString();
+    if (es.length < 2) es = "0" + es;
+    out += "e" + (adj < 0 ? "-" : "+") + es;
+  } else {
+    var pos = adj + 1;
+    if (pos >= digits.length) out = digits + "0".repeat(pos - digits.length) + ".0";
+    else if (pos > 0) out = digits.slice(0, pos) + "." + digits.slice(pos);
+    else out = "0." + "0".repeat(-pos) + digits;
+  }
+  return (neg ? "-" : "") + out;
+}
+function pyFmtF1(x, width) {
+  // Mirrors "%.1f" % x (and "%6.1f" when width is 6): the double is rounded
+  // on its exact binary value, ties to even.
+  var neg = x < 0 || Object.is(x, -0);
+  var ax = Math.abs(x);
+  var str;
+  if (ax === 0) str = "0.0";
+  else {
+    var dv = new DataView(new ArrayBuffer(8));
+    dv.setFloat64(0, ax);
+    var hi = dv.getUint32(0), lo = dv.getUint32(4);
+    var expBits = (hi >>> 20) & 0x7ff;
+    var mant = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+    var e2;
+    if (expBits === 0) e2 = -1074;
+    else { mant = mant | (1n << 52n); e2 = expBits - 1075; }
+    var digitsInt, e10;
+    if (e2 >= 0) { digitsInt = mant << BigInt(e2); e10 = 0; }
+    else { digitsInt = mant * (5n ** BigInt(-e2)); e10 = e2; }
+    var shift = e10 + 1;
+    var T;
+    if (shift >= 0) T = digitsInt * (10n ** BigInt(shift));
+    else {
+      var div = 10n ** BigInt(-shift);
+      var q = digitsInt / div, r = digitsInt % div;
+      var half = div / 2n;
+      if (r > half || (r === half && (q % 2n) === 1n)) q += 1n;
+      T = q;
+    }
+    var ts = T.toString();
+    str = ts.length === 1 ? "0." + ts : ts.slice(0, -1) + "." + ts.slice(-1);
+  }
+  var out = (neg ? "-" : "") + str;
+  if (width) while (out.length < width) out = " " + out;
+  return out;
+}
+function formatPct(dec) { return pyFmtF1(decToFloat(dec), 0); }
+function padRight(s, w) { s = String(s); while (s.length < w) s += " "; return s; }
+function padLeft(s, w) { s = String(s); while (s.length < w) s = " " + s; return s; }
+function cmpStr(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+// CSV parsing with CPython csv module semantics (lenient quoting, CR, LF or
+// CRLF row endings, quotes only special at the start of a field).
+function parseCsvRows(text) {
+  text = String(text).replace(/^\uFEFF/, "");
+  var rows = [], row = [], field = "";
+  var state = 0; // 0 = start of field, 1 = in field, 2 = in quoted field, 3 = quote seen in quoted field
+  var skipLF = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() { endField(); rows.push(row); row = []; }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3;
+      else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === ",") { endField(); state = 0; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; continue; }
+    field += ch; state = 1;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+var METRICS = ["first_reply", "next_reply", "periodic_update",
+  "requester_wait", "agent_work", "total_resolution", "ownership"];
+var SOLVED_STATUSES = ["solved", "closed", "resolved"];
+var COLUMN_ALIASES = [
+  ["ticket_id", ["ticket_id", "ticket", "id"]],
+  ["sla_policy", ["sla_policy", "policy", "sla"]],
+  ["metric", ["metric", "sla_metric", "sla metric"]],
+  ["priority", ["priority"]],
+  ["target_minutes", ["target_minutes", "target", "target_mins"]],
+  ["actual_minutes", ["actual_minutes", "actual", "actual_mins"]],
+  ["breach", ["breach", "breached", "sla_breach"]],
+  ["created_at", ["created_at", "created", "created_date"]],
+  ["first_reply_at", ["first_reply_at", "first_reply", "first reply"]],
+  ["solved_at", ["solved_at", "solved", "solved_date"]],
+  ["status", ["status", "state"]],
+  ["group", ["group"]],
+  ["assignee", ["assignee", "agent", "assignee_name"]]
+];
+function Finding(ticket, rule, severity, message) {
+  return { ticket: ticket, rule: rule, severity: severity, message: message };
+}
+function readRows(text) {
+  var findings = [];
+  var allRows = parseCsvRows(text);
+  if (!allRows.length) return { headerMap: null, rows: [], findings: findings };
+  var header = allRows[0].map(function (c) { return c.trim(); });
+  var lowered = header.map(function (c) { return c.toLowerCase(); });
+  var headerMap = {};
+  COLUMN_ALIASES.forEach(function (pair) {
+    for (var i = 0; i < pair[1].length; i++) {
+      var idx = lowered.indexOf(pair[1][i]);
+      if (idx >= 0) { headerMap[pair[0]] = idx; break; }
+    }
+  });
+  var rows = [];
+  for (var i = 1; i < allRows.length; i++) {
+    var raw = allRows[i], number = i + 1;
+    if (raw.length === 0 || raw.every(function (c) { return c.trim() === ""; })) continue;
+    if (raw.length !== header.length) {
+      findings.push(Finding("row " + number, "malformed-row", "error",
+        "row has " + raw.length + " fields but the header has " + header.length +
+        ", so the row was skipped"));
+      continue;
+    }
+    var fields = {};
+    Object.keys(headerMap).forEach(function (canonical) {
+      fields[canonical] = raw[headerMap[canonical]];
+    });
+    rows.push({ number: number, fields: fields });
+  }
+  return { headerMap: headerMap, rows: rows, findings: findings };
+}
+function getF(row, name) {
+  var v = row.fields[name];
+  return v === undefined ? "" : v;
+}
+// Timestamps. A parsed value is {micro, y, mo, d}: microseconds since the
+// epoch (UTC instant) plus the wall-clock date as written, which is what
+// strftime("%Y-%m-%d") in the CLI reports.
+function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+var MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function validDate(y, mo, d) {
+  if (y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1) return false;
+  var dim = MONTH_DAYS[mo - 1] + (mo === 2 && isLeap(y) ? 1 : 0);
+  return d <= dim;
+}
+function daysFromCivil(y, m, d) {
+  var yy = m <= 2 ? y - 1 : y;
+  var era = Math.floor(yy / 400);
+  var yoe = yy - era * 400;
+  var mp = (m + 9) % 12;
+  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function civilFromDays(z) {
+  z += 719468;
+  var era = Math.floor(z / 146097);
+  var doe = z - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var mo = mp < 10 ? mp + 3 : mp - 9;
+  return { y: mo <= 2 ? y + 1 : y, mo: mo, d: d };
+}
+function isoWeek1Monday(y) {
+  var jan4 = daysFromCivil(y, 1, 4);
+  var dow = (((jan4 + 3) % 7) + 7) % 7; // Monday = 0; epoch day 0 was a Thursday
+  return jan4 - dow;
+}
+function isoWeeksInYear(y) {
+  var jan1 = daysFromCivil(y, 1, 1);
+  var dow = (((jan1 + 3) % 7) + 7) % 7;
+  return (dow === 3 || (dow === 2 && isLeap(y))) ? 53 : 52;
+}
+function makeTs(y, mo, d, h, mi, s, micro, offsetSec) {
+  var epochSec = daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s - (offsetSec || 0);
+  return { micro: epochSec * 1000000 + micro, y: y, mo: mo, d: d };
+}
+function parseIsoOffset(off) {
+  if (off === "") return 0;
+  var om = /^([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$/.exec(off);
+  if (!om) return null;
+  var oh = +om[2], omi = om[3] === undefined ? 0 : +om[3], osec = om[4] === undefined ? 0 : +om[4];
+  if (oh > 23 || omi > 59 || osec > 59) return null;
+  return (om[1] === "-" ? -1 : 1) * (oh * 3600 + omi * 60 + osec);
+}
+function parseIsoTime(t) {
+  var m = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?(?:[.,](\d+))?(.*)$/.exec(t);
+  if (!m) return null;
+  var h = +m[1];
+  var mi = m[2] === undefined ? null : +m[2];
+  var sec = m[3] === undefined ? null : +m[3];
+  var micro = m[4] === undefined ? 0 : parseInt((m[4] + "000000").slice(0, 6), 10);
+  var rest = m[5];
+  if (mi === null && sec === null && m[4] === undefined && rest !== "" &&
+      !/^[+-]/.test(rest) && rest !== "Z" && rest !== "z") {
+    // Basic-format time: HH, HHMM or HHMMSS, then fraction or offset.
+    var bm = /^(\d{2})(\d{2})?(\d{2})?(?:[.,](\d+))?(.*)$/.exec(t);
+    if (!bm) return null;
+    h = +bm[1];
+    mi = bm[2] === undefined ? 0 : +bm[2];
+    sec = bm[3] === undefined ? 0 : +bm[3];
+    micro = bm[4] === undefined ? 0 : parseInt((bm[4] + "000000").slice(0, 6), 10);
+    rest = bm[5];
+  }
+  if (mi === null) mi = 0;
+  if (sec === null) sec = 0;
+  var offsetSec = parseIsoOffset(rest);
+  if (offsetSec === null) return null;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  return { h: h, mi: mi, s: sec, micro: micro, offsetSec: offsetSec };
+}
+function isoParse(s) {
+  // Mirrors datetime.fromisoformat on Python 3.11 and newer.
+  var m, y, mo, d, rest;
+  if ((m = /^(\d{4})-W(\d{2})-(\d)/.exec(s))) {
+    var wy = +m[1], wk = +m[2], wd = +m[3];
+    if (wk < 1 || wk > isoWeeksInYear(wy) || wd < 1 || wd > 7) return null;
+    var c = civilFromDays(isoWeek1Monday(wy) + (wk - 1) * 7 + (wd - 1));
+    y = c.y; mo = c.mo; d = c.d;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})(\d{2})(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else return null;
+  if (rest === "") return makeTs(y, mo, d, 0, 0, 0, 0, 0);
+  var tm = parseIsoTime(rest.slice(1));
+  if (!tm) return null;
+  return makeTs(y, mo, d, tm.h, tm.mi, tm.s, tm.micro, tm.offsetSec);
+}
+var STRPTIME = [
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hm" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})$/, kind: "ymd", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "dmy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "mdy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "dmy", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "mdy", time: "" }
+];
+function tryStrptime(t, spec) {
+  var m = spec.re.exec(t);
+  if (!m) return null;
+  var y, mo, d, h = 0, mi = 0, s = 0;
+  if (spec.kind === "ymd") { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if (spec.kind === "dmy") { d = +m[1]; mo = +m[2]; y = +m[3]; }
+  else { mo = +m[1]; d = +m[2]; y = +m[3]; }
+  if (spec.time === "hms") { h = +m[4]; mi = +m[5]; s = +m[6]; }
+  else if (spec.time === "hm") { h = +m[4]; mi = +m[5]; }
+  if (!validDate(y, mo, d)) return null;
+  if (h > 23 || mi > 59 || s > 59) return null;
+  return makeTs(y, mo, d, h, mi, s, 0, 0);
+}
+function parseTimestamp(text) {
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim();
+  if (!t) return null;
+  var cand = t;
+  if (/[Zz]$/.test(cand)) cand = cand.slice(0, -1) + "+00:00";
+  var parsed = isoParse(cand);
+  if (parsed) return parsed;
+  for (var i = 0; i < STRPTIME.length; i++) {
+    parsed = tryStrptime(t, STRPTIME[i]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+function parseMinutes(text) {
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim().split(",").join("");
+  if (!t) return null;
+  return decParse(t);
+}
+function parseBreachFlag(text) {
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim().toLowerCase();
+  if (!t) return null;
+  if (t === "yes" || t === "true" || t === "y" || t === "1") return true;
+  if (t === "no" || t === "false" || t === "n" || t === "0") return false;
+  return null;
+}
+function normalizeStatus(text) {
+  if (text === null || text === undefined) return "";
+  return String(text).trim().toLowerCase().split(" ").join("_").split("-").join("_");
+}
+function isSolved(status, solvedAt) {
+  if (SOLVED_STATUSES.indexOf(normalizeStatus(status)) >= 0) return true;
+  return solvedAt !== null;
+}
+function wallDate(ts) {
+  function p2(n) { return (n < 10 ? "0" : "") + n; }
+  return ts.y + "-" + p2(ts.mo) + "-" + p2(ts.d);
+}
+function audit(parsed, asOf, riskPct, staleDays) {
+  var findings = parsed.findings.slice();
+  var rows = parsed.rows;
+  var auditedRows = 0;
+  var ticketIds = new Set();
+  var breachedMinutes = Dec(1, 0n, 0);
+  var breachedRows = 0, ratedRows = 0;
+  var tables = { policy: new Map(), priority: new Map(), metric: new Map(), group: new Map() };
+  var urgent = [];
+  var ticketRows = new Map();
+  function bucket(key, label) {
+    var map = tables[key];
+    if (!map.has(label)) map.set(label, [0, 0]);
+    return map.get(label);
+  }
+  for (var ri = 0; ri < rows.length; ri++) {
+    var row = rows[ri];
+    var ticket = getF(row, "ticket_id").trim();
+    if (!ticket) {
+      findings.push(Finding("row " + row.number, "missing-ticket-id", "error",
+        "row has no ticket_id, so the row was skipped"));
+      continue;
+    }
+    auditedRows += 1;
+    ticketIds.add(ticket);
+    if (!ticketRows.has(ticket)) ticketRows.set(ticket, []);
+    ticketRows.get(ticket).push(row);
+    var metric = getF(row, "metric").trim().toLowerCase();
+    var priority = getF(row, "priority").trim();
+    var policy = getF(row, "sla_policy").trim();
+    var status = getF(row, "status");
+    var targetRaw = getF(row, "target_minutes");
+    var actualRaw = getF(row, "actual_minutes");
+    var breachRaw = getF(row, "breach");
+    var target = parseMinutes(targetRaw);
+    var actual = parseMinutes(actualRaw);
+    var flag = parseBreachFlag(breachRaw);
+    var created = parseTimestamp(getF(row, "created_at"));
+    var firstReplyAt = parseTimestamp(getF(row, "first_reply_at"));
+    var solvedAt = parseTimestamp(getF(row, "solved_at"));
+    var solved = isSolved(status, solvedAt);
+    var tsCols = [["created_at", getF(row, "created_at"), created],
+      ["first_reply_at", getF(row, "first_reply_at"), firstReplyAt],
+      ["solved_at", getF(row, "solved_at"), solvedAt]];
+    for (var ci = 0; ci < tsCols.length; ci++) {
+      if (tsCols[ci][1].trim() && tsCols[ci][2] === null) {
+        findings.push(Finding(ticket, "invalid-timestamp", "error",
+          tsCols[ci][0] + " '" + tsCols[ci][1].trim() + "' is not a readable date"));
+      }
+    }
+    if (targetRaw.trim() && target === null) {
+      findings.push(Finding(ticket, "invalid-minutes", "error",
+        "target_minutes '" + targetRaw.trim() + "' is not a valid number"));
+    }
+    if (actualRaw.trim() && actual === null) {
+      findings.push(Finding(ticket, "invalid-minutes", "error",
+        "actual_minutes '" + actualRaw.trim() + "' is not a valid number"));
+    }
+    if (target !== null && decCmp(target, DEC_ZERO) < 0) {
+      findings.push(Finding(ticket, "negative-minutes", "error",
+        "target_minutes " + formatNumber(target) + " is negative"));
+    }
+    if (actual !== null && decCmp(actual, DEC_ZERO) < 0) {
+      findings.push(Finding(ticket, "negative-minutes", "error",
+        "actual_minutes " + formatNumber(actual) + " is negative"));
+    }
+    if (breachRaw.trim() && flag === null) {
+      findings.push(Finding(ticket, "invalid-breach-flag", "error",
+        "breach '" + breachRaw.trim() + "' is not a yes or no value"));
+    }
+    if (!priority) {
+      findings.push(Finding(ticket, "no-sla-coverage", "error",
+        "priority is blank, so Zendesk applied no SLA policy to this ticket"));
+    } else if (!policy) {
+      findings.push(Finding(ticket, "no-sla-coverage", "error",
+        "sla_policy is blank, so no SLA policy covered this ticket"));
+    }
+    if (METRICS.indexOf(metric) < 0) {
+      findings.push(Finding(ticket, "unknown-metric", "error",
+        "metric '" + getF(row, "metric").trim() + "' is not one of the seven Zendesk SLA metrics"));
+      continue;
+    }
+    if (flag === true && target === null && !targetRaw.trim()) {
+      findings.push(Finding(ticket, "missing-target", "error",
+        "breach is yes but target_minutes is blank, so the breach cannot be measured"));
+    }
+    if (actual === null && metric === "first_reply" && created !== null && firstReplyAt !== null) {
+      var totalSeconds = (firstReplyAt.micro - created.micro) / 1000000;
+      actual = decFromInt(Math.floor(totalSeconds / 60));
+    }
+    var breached = false;
+    if (target !== null && actual !== null &&
+        decCmp(target, DEC_ZERO) >= 0 && decCmp(actual, DEC_ZERO) >= 0) {
+      ratedRows += 1;
+      if (decCmp(actual, target) > 0) {
+        breached = true;
+        breachedRows += 1;
+        var overrun = decSub(actual, target);
+        breachedMinutes = decAdd(breachedMinutes, overrun);
+        var pct = decCmp(target, DEC_ZERO) > 0
+          ? decMul(decDiv(overrun, target), DEC_100) : Dec(1, 0n, 0);
+        findings.push(Finding(ticket, "sla-breach", "error",
+          metric + " breached its " + formatNumber(target) + "-minute target by " +
+          formatNumber(overrun) + " minutes (" + formatPct(pct) + "% over)"));
+        if (metric === "first_reply" && priority.toLowerCase() === "urgent") {
+          findings.push(Finding(ticket, "slow-urgent-first-reply", "warning",
+            "Urgent ticket first reply took " + formatNumber(actual) +
+            " minutes against a " + formatNumber(target) + "-minute target, " +
+            formatNumber(overrun) + " minutes over"));
+          urgent.push({ ticket: ticket, actual: actual, target: target,
+            overrun: overrun, pct: pct });
+        }
+      } else if (!solved && decCmp(target, DEC_ZERO) > 0 && decCmp(actual, target) < 0) {
+        var remaining = decSub(target, actual);
+        var threshold = decDiv(decMul(target, riskPct), DEC_100);
+        if (decCmp(remaining, threshold) <= 0) {
+          findings.push(Finding(ticket, "at-risk", "warning",
+            metric + " is at " + formatNumber(actual) + " of its " +
+            formatNumber(target) + "-minute target with " + formatNumber(remaining) +
+            " minutes left, inside the " + formatNumber(riskPct) + "% risk window"));
+        }
+      }
+    }
+    if (flag !== null && actual !== null && target !== null) {
+      if (flag && decCmp(actual, target) <= 0) {
+        findings.push(Finding(ticket, "breach-flag-mismatch", "error",
+          "breach flag says yes but actual_minutes " + formatNumber(actual) +
+          " is not over the " + formatNumber(target) + "-minute target"));
+      } else if (!flag && decCmp(actual, target) > 0) {
+        findings.push(Finding(ticket, "breach-flag-mismatch", "error",
+          "breach flag says no but actual_minutes " + formatNumber(actual) +
+          " is over the " + formatNumber(target) + "-minute target"));
+      }
+    } else if (flag === true && actual === null && target !== null) {
+      findings.push(Finding(ticket, "breach-flag-mismatch", "error",
+        "breach flag says yes but no actual_minutes was recorded"));
+    }
+    var labels = [["policy", policy || "(no policy)"],
+      ["priority", priority || "(no priority)"],
+      ["metric", metric],
+      ["group", getF(row, "group").trim() || "(no group)"]];
+    for (var li = 0; li < labels.length; li++) {
+      var b = bucket(labels[li][0], labels[li][1]);
+      if (target !== null && actual !== null &&
+          decCmp(target, DEC_ZERO) >= 0 && decCmp(actual, DEC_ZERO) >= 0) {
+        b[0] += 1;
+        if (breached) b[1] += 1;
+      }
+    }
+  }
+  ticketRows.forEach(function (list, ticket) {
+    var counts = new Map();
+    list.forEach(function (r) {
+      var m = getF(r, "metric").trim().toLowerCase();
+      var t = parseMinutes(getF(r, "target_minutes"));
+      var a = parseMinutes(getF(r, "actual_minutes"));
+      if (METRICS.indexOf(m) >= 0 && t !== null && a !== null &&
+          decCmp(t, DEC_ZERO) >= 0 && decCmp(a, DEC_ZERO) >= 0 &&
+          decCmp(a, t) > 0) {
+        counts.set(m, (counts.get(m) || 0) + 1);
+      }
+    });
+    if (counts.size >= 2) {
+      var names = Array.from(counts.keys()).sort(cmpStr);
+      findings.push(Finding(ticket, "repeated-breach", "error",
+        "ticket breached " + counts.size + " metrics: " + names.join(", ")));
+    }
+    var items = Array.from(counts.entries()).sort(function (x, y) { return cmpStr(x[0], y[0]); });
+    items.forEach(function (kv) {
+      if (kv[1] >= 2) {
+        findings.push(Finding(ticket, "repeated-metric-breach", "error",
+          "metric " + kv[0] + " breached " + kv[1] + " times on this ticket"));
+      }
+    });
+  });
+  ticketRows.forEach(function (list, ticket) {
+    var solvedTicket = list.some(function (r) {
+      return isSolved(getF(r, "status"), parseTimestamp(getF(r, "solved_at")));
+    });
+    if (solvedTicket) return;
+    var breachedTicket = list.some(function (r) {
+      var t = parseMinutes(getF(r, "target_minutes"));
+      var a = parseMinutes(getF(r, "actual_minutes"));
+      return t !== null && a !== null && decCmp(t, DEC_ZERO) >= 0 &&
+        decCmp(a, DEC_ZERO) >= 0 && decCmp(a, t) > 0;
+    });
+    if (breachedTicket) return;
+    var dates = [];
+    list.forEach(function (r) {
+      var p = parseTimestamp(getF(r, "created_at"));
+      if (p) dates.push(p);
+    });
+    if (!dates.length) return;
+    var earliest = dates[0];
+    dates.forEach(function (dt) { if (dt.micro < earliest.micro) earliest = dt; });
+    var ageSeconds = (asOf.micro - earliest.micro) / 1000000;
+    var ageDays = decDiv(decFromFloat(ageSeconds), DEC_86400);
+    if (decCmp(ageDays, staleDays) >= 0) {
+      var group = getF(list[0], "group").trim() || "(no group)";
+      findings.push(Finding(ticket, "stale-unsolved", "warning",
+        "unsolved ticket created " + wallDate(earliest) + ", " +
+        formatNumber(decQuantize2(ageDays)) + " days ago, past the " +
+        formatNumber(staleDays) + "-day stale limit, with no breach recorded, " +
+        "so the policy may never have applied (group " + group + ")"));
+    }
+  });
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.length - errors;
+  urgent.sort(function (x, y) { return decCmp(y.overrun, x.overrun); });
+  function tableRows(key) {
+    var map = tables[key];
+    return Array.from(map.keys()).sort(cmpStr).map(function (label) {
+      var b = map.get(label);
+      var rate = b[0] ? decMul(decDiv(decFromInt(b[1]), decFromInt(b[0])), DEC_100)
+        : Dec(1, 0n, 0);
+      return { name: label, rows: b[0], breached: b[1], rateDec: rate };
+    });
+  }
+  return {
+    summary: {
+      tickets: ticketIds.size, rows: auditedRows, findings: findings.length,
+      errors: errors, warnings: warnings, breachedRows: breachedRows,
+      ratedRows: ratedRows, totalBreachedDec: breachedMinutes
+    },
+    breach_rate_by_policy: tableRows("policy"),
+    breach_rate_by_priority: tableRows("priority"),
+    breach_rate_by_metric: tableRows("metric"),
+    breach_rate_by_group: tableRows("group"),
+    slowest_urgent_first_replies: urgent.slice(0, 5),
+    findings: findings
+  };
+}
+function renderText(report) {
+  var lines = report.findings.map(function (f) {
+    return f.severity.toUpperCase() + " [" + f.rule + "] " + f.ticket + ": " + f.message;
+  });
+  var summary = report.summary;
+  lines.push("");
+  lines.push("Tickets: " + summary.tickets + ", rows: " + summary.rows +
+    ", findings: " + summary.findings + ", errors: " + summary.errors +
+    ", warnings: " + summary.warnings);
+  lines.push("Breached rows: " + summary.breachedRows + " of " + summary.ratedRows +
+    " rated rows, total breached minutes: " +
+    formatNumber(decFromFloat(decToFloat(summary.totalBreachedDec))));
+  if (summary.errors === 0 && summary.warnings === 0) {
+    lines.push("");
+    lines.push("All tickets clean.");
+  }
+  var tableSpecs = [["Breach rate by policy:", "breach_rate_by_policy"],
+    ["Breach rate by priority:", "breach_rate_by_priority"],
+    ["Breach rate by metric:", "breach_rate_by_metric"],
+    ["Breach rate by group:", "breach_rate_by_group"]];
+  tableSpecs.forEach(function (spec) {
+    var table = report[spec[1]];
+    if (!table.length) return;
+    lines.push("");
+    lines.push(spec[0]);
+    var width = Math.max.apply(null, table.map(function (r) { return r.name.length; }));
+    lines.push(padRight("name", width) + " " + padLeft("rows", 6) + " " +
+      padLeft("breached", 8) + " " + padLeft("rate", 7));
+    table.forEach(function (r) {
+      lines.push(padRight(r.name, width) + " " + padLeft(r.rows, 6) + " " +
+        padLeft(r.breached, 8) + " " + pyFmtF1(decToFloat(r.rateDec), 6) + "%");
+    });
+  });
+  var urgent = report.slowest_urgent_first_replies;
+  if (urgent.length) {
+    lines.push("");
+    lines.push("Slowest Urgent first replies (worst first):");
+    lines.push(padRight("ticket", 10) + " " + padLeft("actual", 7) + " " +
+      padLeft("target", 7) + " " + padLeft("overrun", 8) + " " + padLeft("over %", 7));
+    urgent.forEach(function (item) {
+      lines.push(padRight(item.ticket, 10) + " " +
+        padLeft(formatNumber(item.actual), 7) + " " +
+        padLeft(formatNumber(item.target), 7) + " " +
+        padLeft(formatNumber(item.overrun), 8) + " " +
+        pyFmtF1(decToFloat(item.pct), 6) + "%");
+    });
+  }
+  return lines.join("\n") + "\n";
+}
+function F64(x) { return { __float: x }; }
+function reportToJson(report) {
+  var s = report.summary;
+  function table(key) {
+    return report[key].map(function (r) {
+      return { name: r.name, rows: r.rows, breached: r.breached,
+        breach_rate_pct: F64(decToFloat(r.rateDec)) };
+    });
+  }
+  return {
+    summary: {
+      tickets: s.tickets, rows: s.rows, findings: s.findings,
+      errors: s.errors, warnings: s.warnings, breached_rows: s.breachedRows,
+      rated_rows: s.ratedRows,
+      total_breached_minutes: F64(decToFloat(s.totalBreachedDec))
+    },
+    breach_rate_by_policy: table("breach_rate_by_policy"),
+    breach_rate_by_priority: table("breach_rate_by_priority"),
+    breach_rate_by_metric: table("breach_rate_by_metric"),
+    breach_rate_by_group: table("breach_rate_by_group"),
+    slowest_urgent_first_replies: report.slowest_urgent_first_replies.map(function (item) {
+      return { ticket: item.ticket, actual_minutes: F64(decToFloat(item.actual)),
+        target_minutes: F64(decToFloat(item.target)),
+        overrun_minutes: F64(decToFloat(item.overrun)),
+        overrun_pct: F64(decToFloat(item.pct)) };
+    }),
+    findings: report.findings.map(function (f) {
+      return { ticket: f.ticket, rule: f.rule, severity: f.severity, message: f.message };
+    })
+  };
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (value.__float !== undefined) return pyFloatStr(value.__float);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var keys = Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(value[k], ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+function parseFloatOption(v, defNum, flagName) {
+  if (v === undefined || v === null || v === "") return { dec: decFromFloat(defNum) };
+  var num = typeof v === "number" ? v : Number(String(v).trim());
+  if (isNaN(num) || !isFinite(num)) {
+    return { error: "ERROR: argument " + flagName + ": invalid float value: '" + String(v) + "'\n" };
+  }
+  return { dec: decFromFloat(num) };
+}
+window.runTool = function (csvText, options) {
+  options = options || {};
+  var asOf;
+  if (options.asOf === undefined || options.asOf === null ||
+      String(options.asOf).trim() === "") {
+    asOf = { micro: Date.now() * 1000, y: 0, mo: 0, d: 0 };
+  } else {
+    asOf = parseTimestamp(String(options.asOf));
+    if (asOf === null) {
+      return "ERROR: --as-of '" + String(options.asOf) + "' is not a readable date\n";
+    }
+  }
+  var riskPct = parseFloatOption(options.riskPct, 25, "--risk-pct");
+  if (riskPct.error) return riskPct.error;
+  var staleDays = parseFloatOption(options.staleDays, 7, "--stale-days");
+  if (staleDays.error) return staleDays.error;
+  var parsed = readRows(csvText || "");
+  if (!parsed.headerMap || parsed.headerMap.ticket_id === undefined ||
+      parsed.headerMap.metric === undefined) {
+    return "ERROR: the CSV header must include ticket_id and metric columns\n";
+  }
+  var report = audit(parsed, asOf, riskPct.dec, staleDays.dec);
+  if (options.json) return pyJson(reportToJson(report), 0) + "\n";
+  return renderText(report);
+};
+</script>
+<script>
+var SAMPLE = "ticket_id,sla_policy,metric,priority,target_minutes,actual_minutes,breach,created_at,first_reply_at,solved_at,status,group,assignee\nT-1001,Standard Support,first_reply,Urgent,30,75,yes,2026-11-28T09:00:00,2026-11-28T10:15:00,2026-11-28T12:00:00,solved,Technical,Ana Ruiz\nT-1001,Standard Support,total_resolution,Urgent,480,600,yes,2026-11-28T09:00:00,2026-11-28T10:15:00,2026-11-28T12:00:00,solved,Technical,Ana Ruiz\nT-1002,Premium Support,first_reply,High,60,55,no,2026-11-30T08:00:00,2026-11-30T08:55:00,2026-11-30T10:00:00,solved,Billing,Ben Ortiz\nT-1003,Standard Support,next_reply,Normal,240,300,yes,2026-11-29T10:00:00,2026-11-29T10:30:00,,open,General,Cara Lee\nT-1003,Standard Support,periodic_update,Normal,480,500,yes,2026-11-29T10:00:00,2026-11-29T10:30:00,,open,General,Cara Lee\nT-1004,Enterprise SLA,first_reply,Urgent,15,14,no,2026-12-03T09:00:00,2026-12-03T09:14:00,,open,Technical,Ana Ruiz\nT-1005,Standard Support,total_resolution,Low,1440,1400,no,2026-11-20T08:00:00,2026-11-20T09:00:00,,open,Billing,Ben Ortiz\nT-1006,Premium Support,first_reply,,60,45,no,2026-12-01T09:00:00,2026-12-01T09:45:00,2026-12-01T11:00:00,solved,Technical,Dana Cole\nT-1007,,next_reply,Normal,120,90,no,2026-12-02T09:00:00,2026-12-02T09:30:00,2026-12-02T12:00:00,solved,General,Cara Lee\nT-1008,Standard Support,first_reply,Urgent,30,90,yes,2026-11-25T09:00:00,2026-11-25T10:30:00,2026-11-25T13:00:00,solved,Technical,Ana Ruiz\nT-1009,Standard Support,next_reply,High,120,121,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz\nT-1010,Standard Support,next_reply,High,120,130,no,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz\nT-1011,Standard Support,first_reply,Normal,60,-5,no,2026-12-01T09:00:00,2026-12-01T09:00:00,2026-12-01T10:00:00,solved,General,Cara Lee\nT-1012,Standard Support,escalation_time,Normal,60,70,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T11:00:00,solved,General,Cara Lee\nT-1013,Standard Support,total_resolution,High,,500,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Technical,Dana Cole\nT-1014,Standard Support,first_reply,Normal,60,45,no,not-a-date,2026-12-01T09:45:00,2026-12-01T11:00:00,solved,General,Cara Lee\nT-1015,Standard Support,next_reply,Normal,120,130,yes,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,Billing,Ben Ortiz\nT-1015,Standard Support,next_reply,Normal,120,150,yes,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,Billing,Ben Ortiz\nT-1016,Standard Support,first_reply,Urgent,30,31,yes,2026-12-02T09:00:00,2026-12-02T09:31:00,2026-12-02T11:00:00,solved,Technical,Ana Ruiz\nT-1017,Premium Support,requester_wait,Normal,480,300,no,2026-11-15T09:00:00,2026-11-15T09:30:00,,open,General,Cara Lee\nT-1018,Standard Support,ownership,High,60,60,no,2026-12-03T09:00:00,2026-12-03T09:30:00,2026-12-03T11:00:00,solved,Technical,Dana Cole\nT-1019,Enterprise SLA,agent_work,High,240,180,no,2026-11-28T00:00:00,2026-11-28T01:00:00,,open,Technical,Ana Ruiz\nT-1020,Standard Support,first_reply\nT-1020,Standard Support,first_reply,Normal,60,abc,no,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T11:00:00,solved,General,Cara Lee\nT-1021,Standard Support,periodic_update,Normal,60,45,no,2026-12-04T09:00:00,2026-12-04T09:30:00,2026-12-04T11:00:00,solved,General,Cara Lee\nT-1022,Premium Support,first_reply,Normal,60,30,no,2026-12-04T09:00:00,2026-12-04T09:30:00,2026-12-04T11:00:00,solved,Billing,Ben Ortiz\nT-1023,Standard Support,first_reply,Normal,60,50,yes,2026-12-01T09:00:00,2026-12-01T09:50:00,2026-12-01T11:00:00,solved,General,Cara Lee\nT-1024,Standard Support,next_reply,Normal,120,,yes,2026-12-01T09:00:00,2026-12-01T09:30:00,2026-12-01T12:00:00,solved,Billing,Ben Ortiz\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var lastReport = "";
+function readFileInto(el, input) {
+  input.addEventListener("change", function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () { el.value = String(reader.result || ""); };
+    reader.readAsText(f);
+  });
+}
+readFileInto(inputEl, document.getElementById("file"));
+document.getElementById("sample").addEventListener("click", function () {
+  inputEl.value = SAMPLE;
+});
+document.getElementById("run").addEventListener("click", function () {
+  var options = {
+    riskPct: document.getElementById("opt-risk").value,
+    staleDays: document.getElementById("opt-stale").value,
+    asOf: document.getElementById("opt-asof").value,
+    json: formatEl.value === "json"
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = formatEl.value === "json" ? "zendesk-sla-report.json" : "zendesk-sla-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
