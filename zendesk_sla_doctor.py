@@ -594,6 +594,18 @@ def render_text(report):
         "Breached rows: %d of %d rated rows, total breached minutes: %s"
         % (summary["breached_rows"], summary["rated_rows"],
            format_number(Decimal(str(summary["total_breached_minutes"])))))
+    breached_rows_list = report.get("breached_rows") or []
+    if breached_rows_list:
+        worst = max(
+            breached_rows_list,
+            key=lambda item: Decimal(str(item["overrun_minutes"])),
+        )
+        lines.append(
+            "Worst breach: %s %s (%s-minute target, %s actual, "
+            "%s minutes over, %s percent)"
+            % (worst["ticket_id"], worst["metric"],
+               worst["target_minutes"], worst["actual_minutes"],
+               worst["overrun_minutes"], worst["overrun_pct"]))
     if summary["errors"] == 0 and summary["warnings"] == 0:
         lines.append("")
         lines.append("All tickets clean.")
