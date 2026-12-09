@@ -614,6 +614,23 @@ def render_text(report):
             lines.append("%-*s %6d %8d %6.1f%%" % (
                 width, row["name"], row["rows"], row["breached"],
                 row["breach_rate_pct"]))
+    finding_counts = {}
+    for finding in report["findings"]:
+        if finding["rule"] == "malformed-row":
+            continue
+        ticket = finding["ticket"]
+        finding_counts[ticket] = finding_counts.get(ticket, 0) + 1
+    if finding_counts:
+        top_tickets = sorted(
+            finding_counts.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:5]
+        lines.append("")
+        lines.append("Tickets with the most findings:")
+        width = max(len("ticket"), max(len(t) for t, _ in top_tickets))
+        lines.append("%-*s %8s" % (width, "ticket", "findings"))
+        for ticket, count in top_tickets:
+            lines.append("%-*s %8d" % (width, ticket, count))
     urgent = report["slowest_urgent_first_replies"]
     if urgent:
         lines.append("")
