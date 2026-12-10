@@ -725,6 +725,28 @@ class TestSamples(unittest.TestCase):
                          "--check", "--strict"])
         self.assertEqual(code, 1)
 
+    def test_most_findings_table(self):
+        report = sla.audit(os.path.join(self.base, "sample.csv"),
+                           as_of=AS_OF)
+        text = sla.render_text(report)
+        section = text.split("Tickets with the most findings:\n")[1].split(
+            "\n\n")[0]
+        rows = [line.split() for line in section.splitlines()[1:]]
+        self.assertEqual(
+            rows,
+            [
+                ["T-1001", "4"],
+                ["T-1003", "3"],
+                ["T-1015", "3"],
+                ["T-1005", "2"],
+                ["T-1008", "2"],
+            ],
+        )
+        self.assertNotIn("row 24", section)
+        clean = sla.audit(os.path.join(self.base, "clean.csv"), as_of=AS_OF)
+        self.assertNotIn("Tickets with the most findings:",
+                         sla.render_text(clean))
+
 
 if __name__ == "__main__":
     unittest.main()
