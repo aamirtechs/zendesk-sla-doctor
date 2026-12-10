@@ -725,6 +725,18 @@ class TestSamples(unittest.TestCase):
                          "--check", "--strict"])
         self.assertEqual(code, 1)
 
+    def test_worst_breach_summary_line(self):
+        sample = sla.audit(os.path.join(self.base, "sample.csv"),
+                           as_of=AS_OF)
+        text = sla.render_text(sample)
+        self.assertIn(
+            "Worst breach: T-1001 total_resolution "
+            "(480-minute target, 600 actual, 120 minutes over, 25.0 percent)",
+            text,
+        )
+        clean = sla.audit(os.path.join(self.base, "clean.csv"), as_of=AS_OF)
+        self.assertNotIn("Worst breach:", sla.render_text(clean))
+
 
 if __name__ == "__main__":
     unittest.main()
